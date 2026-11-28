@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { AccessDenied, grantTemporaryAccess } from '../access/authorization.js';
 import { storageRef } from '../domain/asset.js';
 import type { AudioAsset } from '../domain/asset.js';
 import { newAudioAssetId, newDerivativeId } from '../domain/ids.js';
@@ -123,5 +124,28 @@ void test('a release artifact records that it is walled off, and refuses linguis
     assert.throws(
         () => assertNotForLinguisticUse(provenance, 'the corpus builder'),
         /ever feeds transcription, alignment, or the corpus/,
+    );
+});
+
+void test('access requires the requested asset ID to match the selected asset', async () => {
+    const request = {
+        assetId: newAudioAssetId(),
+        consumer: 'review',
+        purpose: 'review',
+        region: null,
+        rendition: 'original' as const,
+    };
+    await assert.rejects(
+        grantTemporaryAccess(
+            { decide: () => assert.fail('policy must not authorize a different asset') },
+            {
+                fetchToLocalPath: () => assert.fail('access must not fetch an asset'),
+                store: () => assert.fail('access must not store an asset'),
+                requestTemporaryUrl: () => assert.fail('access must not issue a URL'),
+            },
+            asset,
+            request,
+        ),
+        AccessDenied,
     );
 });
