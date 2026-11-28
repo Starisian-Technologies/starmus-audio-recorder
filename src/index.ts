@@ -53,7 +53,7 @@ import {
 } from './analysis/praatWorker.js';
 import { loadPinnedToolset, resolveTool } from './analysis/tools.js';
 import type { PinnedToolset } from './analysis/tools.js';
-import { acceptUpload } from './ingest/acceptance.js';
+import { acceptUpload, sha256OfFile } from './ingest/acceptance.js';
 import type { IncomingUpload } from './ingest/acceptance.js';
 import type { AudioAsset, Rendition } from './domain/asset.js';
 import { analysisSource, storageRef } from './domain/asset.js';
@@ -171,6 +171,9 @@ export class SpokenAudioNode {
         const sourcePath = `${this.deps.workDirectory}/${asset.id}.source`;
         const outputPath = `${this.deps.workDirectory}/${asset.id}.analysis.wav`;
         await this.deps.transport.fetchToLocalPath(asset.original.storage, sourcePath);
+        if ((await sha256OfFile(sourcePath)) !== asset.original.sha256) {
+            throw new Error('Fetched audio does not match the registered original.');
+        }
 
         const prepared = await prepareAnalysisDerivative(
             ffmpeg,
@@ -211,6 +214,9 @@ export class SpokenAudioNode {
         const toolset = await this.pinned();
         const source = analysisSource(asset);
         assertUsableForAnalysis(source, 'acoustic measurement');
+        if ((await sha256OfFile(localAudioPath)) !== source.sha256) {
+            throw new Error('Local audio does not match the selected analysis rendition.');
+        }
 
         const measurePraat = await resolveTool(toolset, 'acoustic-measure', 'praat');
         const segmentPraat = await resolveTool(toolset, 'segment', 'praat');
