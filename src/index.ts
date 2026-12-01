@@ -41,6 +41,9 @@ export * from './access/authorization.js';
 export * from './preservation/immutability.js';
 export * from './release/rendering.js';
 
+import { mkdtemp, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+
 import { grantTemporaryAccess } from './access/authorization.js';
 import type { GrantRequest } from './access/authorization.js';
 import { prepareAnalysisDerivative } from './analysis/derivative.js';
@@ -53,7 +56,7 @@ import {
 } from './analysis/praatWorker.js';
 import { loadPinnedToolset, resolveTool } from './analysis/tools.js';
 import type { PinnedToolset } from './analysis/tools.js';
-import { acceptUpload } from './ingest/acceptance.js';
+import { acceptUpload, sha256OfFile } from './ingest/acceptance.js';
 import type { IncomingUpload } from './ingest/acceptance.js';
 import type { AudioAsset, Rendition } from './domain/asset.js';
 import { analysisSource, storageRef } from './domain/asset.js';
@@ -168,31 +171,39 @@ export class SpokenAudioNode {
             resolveTool(toolset, jobClass, 'ffprobe'),
         ]);
 
-        const sourcePath = `${this.deps.workDirectory}/${asset.id}.source`;
-        const outputPath = `${this.deps.workDirectory}/${asset.id}.analysis.wav`;
-        await this.deps.transport.fetchToLocalPath(asset.original.storage, sourcePath);
+        const workDirectory = await mkdtemp(join(this.deps.workDirectory, 'starmus-'));
+        try {
+            const sourcePath = join(workDirectory, 'source');
+            const outputPath = join(workDirectory, 'analysis.wav');
+            await this.deps.transport.fetchToLocalPath(asset.original.storage, sourcePath);
+            if ((await sha256OfFile(sourcePath)) !== asset.original.sha256) {
+                throw new Error('Fetched audio does not match the registered original.');
+            }
 
-        const prepared = await prepareAnalysisDerivative(
-            ffmpeg,
-            ffprobe,
-            sourcePath,
-            outputPath,
-            options,
-            this.deps.clock.nowIso(),
-        );
+            const prepared = await prepareAnalysisDerivative(
+                ffmpeg,
+                ffprobe,
+                sourcePath,
+                outputPath,
+                options,
+                this.deps.clock.nowIso(),
+            );
 
-        const stored = await this.deps.transport.store(prepared.outputPath, 'audio/wav');
-        const rendition: Rendition = {
-            id: newDerivativeId(),
-            kind: 'analysis-standard',
-            storage: storageRef(stored.value),
-            sha256: prepared.manifest.outputSha256,
-            format: prepared.format,
-            manifest: prepared.manifest,
-        };
+            const stored = await this.deps.transport.store(prepared.outputPath, 'audio/wav');
+            const rendition: Rendition = {
+                id: newDerivativeId(),
+                kind: 'analysis-standard',
+                storage: storageRef(stored.value),
+                sha256: prepared.manifest.outputSha256,
+                format: prepared.format,
+                manifest: prepared.manifest,
+            };
 
-        await this.deps.assets.appendRendition(asset.id, rendition);
-        return rendition;
+            await this.deps.assets.appendRendition(asset.id, rendition);
+            return rendition;
+        } finally {
+            await rm(workDirectory, { recursive: true, force: true });
+        }
     }
 
     /**
@@ -211,6 +222,9 @@ export class SpokenAudioNode {
         const toolset = await this.pinned();
         const source = analysisSource(asset);
         assertUsableForAnalysis(source, 'acoustic measurement');
+        if ((await sha256OfFile(localAudioPath)) !== source.sha256) {
+            throw new Error('Local audio does not match the selected analysis rendition.');
+        }
 
         const measurePraat = await resolveTool(toolset, 'acoustic-measure', 'praat');
         const segmentPraat = await resolveTool(toolset, 'segment', 'praat');

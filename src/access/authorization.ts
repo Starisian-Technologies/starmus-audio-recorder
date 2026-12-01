@@ -50,6 +50,10 @@ export async function grantTemporaryAccess(
     asset: AudioAsset,
     request: GrantRequest,
 ): Promise<TemporaryAccessGrant> {
+    if (request.assetId !== asset.id) {
+        throw new AccessDenied('The requested asset does not match the asset being served.');
+    }
+
     const decision = await policy.decide(request);
     if (!decision.granted) {
         throw new AccessDenied(
